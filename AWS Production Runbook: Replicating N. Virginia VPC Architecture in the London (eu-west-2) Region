@@ -1,0 +1,98 @@
+# # AWS Production Runbook: Replicating N. Virginia VPC Architecture in the London (eu-west-2) Region
+
+This runbook provides a **step-by-step, production-grade workflow** for building a fully custom VPC in AWS London—suitable for hosting high-availability workloads in compliance with best practices.
+
+## Prerequisites
+
+- AWS account with permissions for VPC, EC2, Elastic IPs, and NAT Gateway management.
+- Confirm region is set to **eu-west-2 (London)** in the AWS Console.
+
+## 1. Create VPC
+
+1. **Navigate:**  
+   AWS Console → VPC → Your VPCs → Create VPC
+2. **Configure:**
+   - **Name tag:** `London-Custom-VPC`
+   - **IPv4 CIDR block:** `10.0.0.0/16`
+   - **IPv6 CIDR block:** *(Optional for prod; skip unless required)*
+   - **Tenancy:** Default
+3. Click **Create VPC**
+
+## 2. Enable DNS Hostnames
+
+1. Select `London-Custom-VPC` → Actions → Edit DNS hostnames
+2. Tick **Enable DNS hostnames** → Save
+
+## 3. Create Public & Private Subnets
+
+| Name             | AZ          | CIDR            | Auto-assign Public IP |
+|------------------|-------------|-----------------|----------------------|
+| public-subnet-1  | eu-west-2a  | 10.0.1.0/24     | Enabled              |
+| public-subnet-2  | eu-west-2b  | 10.0.2.0/24     | Enabled              |
+| private-subnet-1 | eu-west-2a  | 10.0.101.0/24   | Disabled             |
+| private-subnet-2 | eu-west-2b  | 10.0.102.0/24   | Disabled             |
+
+- Go to VPC → Subnets → Create subnet
+- **Select VPC:** `London-Custom-VPC`
+- **For each subnet:** Fill name, AZ, CIDR, and set Public IP assignment according to role.
+- Repeat until all four subnets are created.
+
+## 4. Create & Attach an Internet Gateway (IGW)
+
+1. Go to VPC → Internet Gateways → Create
+   - **Name:** `London-Custom-IGW`
+2. Select `London-Custom-IGW` → Actions → Attach to VPC → select `London-Custom-VPC` → Attach
+
+## 5. Build the Public Route Table
+
+1. VPC → Route Tables → Create route table
+   - **Name:** `public-rt`
+   - **VPC:** `London-Custom-VPC`
+2. Select `public-rt` → Routes tab → Edit routes → **Add route**
+   - **Destination:** `0.0.0.0/0`
+   - **Target:** `London-Custom-IGW`
+3. **Subnet Associations:**  
+   Edit subnet associations → tick **public-subnet-1** & **public-subnet-2** → Save
+
+## 6. Create and Attach a NAT Gateway (NGW)
+
+1. VPC → NAT Gateways → Create NAT Gateway
+   - **Subnet:** `public-subnet-1` (use a public subnet)
+   - **Elastic IP:** Click "Allocate Elastic IP" for a new static address
+   - **Name:** `London-Custom-NAT`
+2. Click **Create NAT Gateway** and wait until its status is **Available**.
+
+## 7. Build the Private Route Table
+
+1. VPC → Route Tables → Create route table
+   - **Name:** `private-rt`
+   - **VPC:** `London-Custom-VPC`
+2. Select `private-rt` → Routes tab → Edit routes → **Add route**
+   - **Destination:** `0.0.0.0/0`
+   - **Target:** Select `London-Custom-NAT`
+3. **Subnet Associations:**  
+   Edit subnet associations → tick **private-subnet-1** & **private-subnet-2** → Save
+
+## 8. Add VPC Endpoints
+
+a. **Gateway Endpoint for S3**
+   1. VPC → Endpoints → Create endpoint
+   2. **Service:** `com.amazonaws.eu-west-2.s3`
+   3. **Type:** Gateway
+   4. **Route Table Associations:** Select **public-rt** and **private-rt**
+   5. Click **Create Endpoint**
+
+b. **Interface Endpoints (e.g., CloudWatch, ECR)**
+   1. VPC → Endpoints → Create endpoint
+   2. **Service:** Select from list (e.g., CloudWatch, ECR)
+   3. **Type:** Interface
+   4. **Subnet Selection:** Pick **private-subnet-1** and **private-subnet-2**
+   5. Assign a security group that **allows HTTPS egress (port 443)**
+   6. Click **Create Endpoint**
+
+## 9. Validate and Test
+
+- **Public Subnet:** Launch an EC2 in a public subnet with auto-assign Public IP ON. Attempt direct SSH (validate IGW/right route).
+- **Private Subnet:** Launch an EC2 in a private subnet WITHOUT public IP. SSH not possible directly:
+  - From instance, `curl https://amazon.com` (should work—outbound access via NAT).
+- **S3 Endpoint Test:** On the private EC2, run `aws s3 ls`. Should succeed **without traversing the IGW**—proves endpoint is operational and traffic is internal.
